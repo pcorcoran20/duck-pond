@@ -22653,6 +22653,15 @@ static bool aim_to(float target_bearing, float target_valve_deg)
     // 0.4 and burned all its pulses trying. ok keeps the chase tolerances.
     const float    FINISH_TOL_N      = 0.7f;
     const float    FINISH_TOL_V      = 0.6f;
+    // b553: the finisher stops as soon as it ENTERS the band, so it parked
+    // 0.3-0.6 deg short of every target, on the near side. A joystick throw
+    // step at 6-7 ft is only ~0.45 deg of valve, so two "closer" taps in a
+    // row landed inside the 0.6 band and were skipped, and the third moved
+    // the valve ~1 deg -- "doesn't respond, then overcorrects". Aim the
+    // finish FINISH_BIAS_V past the true target (the band then straddles it,
+    // [-0.2, +1.0]) and finish a changed target once the residual passes
+    // half the band, so every tap moves the valve about one step.
+    const float    FINISH_BIAS_V     = 0.4f;
     const int      FINISH_PASSES     = 3;
     const uint32_t FINISH_TIMEOUT_MS = 1000;   // 3 passes x 2 motors stays inside HA's 15 s rest_command timeout
     const uint32_t FINISH_SETTLE_MS  = 150;
@@ -22672,12 +22681,17 @@ static bool aim_to(float target_bearing, float target_valve_deg)
         float res_v = target_valve_deg - v_raw * (360.0f / 4096.0f);
         // A motor whose target did not change is left alone unless the chase
         // itself knocked it out of the coarse tolerance.
-        bool do_v = (fabsf(res_v) > FINISH_TOL_V) && (v_changed || fabsf(res_v) >= V_TOL_DEG);
+        bool do_v = v_changed ? (fabsf(res_v) > FINISH_TOL_V * 0.5f)
+                              : (fabsf(res_v) >= V_TOL_DEG);
         bool do_b = (fabsf(res_b) > FINISH_TOL_N) && (b_changed || fabsf(res_b) >= N_TOL_DEG);
         if (!do_v && !do_b) break;
         if (do_v) {
-            bool f = valve_goto_ex(target_valve_deg, FINISH_TOL_V, FINISH_TIMEOUT_MS, false, -1);
-            INFO("aim: valve finish pass %d from %+.2f deg -> %s", pass + 1, res_v, f ? "ok" : "not reached");
+            float biased = target_valve_deg + ((res_v >= 0.0f) ? FINISH_BIAS_V : -FINISH_BIAS_V);
+            if (biased < VALVE_CAL_START_DEG) biased = VALVE_CAL_START_DEG;
+            if (biased > VALVE_OPEN_DEG)      biased = VALVE_OPEN_DEG;
+            bool f = valve_goto_ex(biased, FINISH_TOL_V, FINISH_TIMEOUT_MS, false, -1);
+            INFO("aim: valve finish pass %d from %+.2f deg (aiming %.1f) -> %s",
+                 pass + 1, res_v, biased, f ? "ok" : "not reached");
         }
         if (do_b) {
             bool f = nozzle_goto_ex(target_bearing, FINISH_TOL_N, FINISH_TIMEOUT_MS, false, -1);
