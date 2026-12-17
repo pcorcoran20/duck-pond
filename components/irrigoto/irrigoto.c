@@ -10915,6 +10915,7 @@ static void phase_oscillate_run(float arc_lo, float arc_span,
     uint32_t   last_log_s = 0;
     int        swings     = 0;
     bool       valve_pending = false;   // b553: joystick throw change waiting for the next edge
+    bool       valve_carry_logged = false;
     while (!s_water_abort && !s_osc_hold) {
         uint32_t elapsed_ms = (uint32_t)pdTICKS_TO_MS(xTaskGetTickCount() - t_start);
         if (elapsed_ms >= total_ms) break;
@@ -10946,6 +10947,7 @@ static void phase_oscillate_run(float arc_lo, float arc_span,
                 // Step the valve at the next edge instead -- the nozzle turns
                 // round there anyway, so the pause looks natural.
                 valve_pending = true;
+                valve_carry_logged = false;
             }
             INFO("Oscillate: retarget -> centre %.1f deg, %.0f mm (arc %.1f..%.1f, ring %d valve %.1f%s)",
                  nb, band_centre, arc_lo, fmodf(arc_lo + arc_span, 360.0f),
@@ -10992,17 +10994,39 @@ static void phase_oscillate_run(float arc_lo, float arc_span,
             } else if (valve_pending) {
                 // b553: single-ring swing -- apply the joystick's throw change
                 // here at the turnaround (ease to a stop, step, U-turn below).
-                for (int i = 4; i >= 1; i--) {
-                    chase_motor_apply(&nm, n_dir, (uint16_t)(NOZZLE_MIN_DUTY * i / 5));
-                    vTaskDelay(pdMS_TO_TICKS(20));
+                // b554: the 0.8 deg mover tolerance swallowed 0.25 ft taps at
+                // 9 ft (~0.25 deg each) three at a time, then jumped. Below
+                // ~0.3 deg the valve can't resolve the move at all, so CARRY
+                // it to the next edge and let the taps add up; once it is
+                // worth moving, aim 0.4 deg past the target with a 0.6 band so
+                // the valve lands centred on it instead of short (same trick
+                // as the aim finisher).
+                uint16_t vr = 0;
+                float cur_v = as5600_read(ADDR_AS5600L, &vr, NULL, NULL)
+                            ? vr * (360.0f / 4096.0f) : ring_v[ring];
+                float res = ring_v[ring] - cur_v;
+                if (fabsf(res) < 0.3f) {
+                    if (!valve_carry_logged) {
+                        INFO("  Swing: edge at b=%.1f -- valve change %+.2f deg is below resolution, carrying it",
+                             cur_b, res);
+                        valve_carry_logged = true;
+                    }
+                } else {
+                    for (int i = 4; i >= 1; i--) {
+                        chase_motor_apply(&nm, n_dir, (uint16_t)(NOZZLE_MIN_DUTY * i / 5));
+                        vTaskDelay(pdMS_TO_TICKS(20));
+                    }
+                    chase_motor_apply(&nm, n_dir, 0);
+                    float biased = ring_v[ring] + ((res >= 0.0f) ? 0.4f : -0.4f);
+                    if (biased < VALVE_CAL_START_DEG) biased = VALVE_CAL_START_DEG;
+                    if (biased > VALVE_OPEN_DEG)      biased = VALVE_OPEN_DEG;
+                    valve_goto_ex(biased, 0.6f, 4000, false, s_valve_last_dir);
+                    s_valve_last_dir = +1;
+                    valve_pending = false;
+                    INFO("  Swing: edge at b=%.1f -> valve %.1f (joystick throw %+.2f deg, aiming %.1f), swing %d",
+                         cur_b, ring_v[ring], res, biased, swings);
+                    if (s_water_abort) break;
                 }
-                chase_motor_apply(&nm, n_dir, 0);
-                valve_goto_ex(ring_v[ring], 0.8f, 4000, false, s_valve_last_dir);
-                s_valve_last_dir = +1;
-                valve_pending = false;
-                INFO("  Swing: edge at b=%.1f -> valve %.1f (joystick throw), swing %d",
-                     cur_b, ring_v[ring], swings);
-                if (s_water_abort) break;
             } else if ((swings % 10) == 1) {
                 INFO("  Swing: edge at b=%.1f, swing %d", cur_b, swings);
             }
