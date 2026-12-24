@@ -70,6 +70,10 @@ async def to_code(config):
     # in esp32/__init__.py) — re-include them since irrigoto.c uses them.
     include_builtin_idf_component("driver")    # legacy I2C driver (driver/i2c.h)
     include_builtin_idf_component("esp_adc")   # esp_adc/adc_oneshot.h
+    # b554: ESPHome 2026.12 / ESP-IDF 6.1 drops esp_driver_mcpwm from the
+    # default build ("ESPHome doesn't use motor control PWM") -- we do, for
+    # the nozzle and valve motors (driver/mcpwm_prelude.h).
+    include_builtin_idf_component("esp_driver_mcpwm")
 
     # Managed component for LittleFS persistence.
     add_idf_component(name="joltwallet/littlefs", ref="^1.21.1")
