@@ -11731,7 +11731,11 @@ abort:
 #define WATER_LOG_BUFFER_SIZE  24576   // 24 KB, ~500-700 log lines typical
 #define WATER_LAST_LOG_PATH    "/lfs/water/last_log.txt"   // b520: persisted copy
 
-static char     s_watering_log_buf[WATER_LOG_BUFFER_SIZE];
+// b554: heap-allocated once in irrigoto_init(). ESP-IDF 6.1 (ESPHome
+// 2026.12) takes more of the ESP32's first DRAM segment for itself and the
+// static image overflowed it by 1.8 KB; the heap can also use the second
+// segment, so the 24 KB ring lives there now. Same contents, same lifetime.
+static char    *s_watering_log_buf = NULL;
 static volatile uint16_t s_watering_log_pos = 0;
 static volatile bool     s_watering_log_wrapped = false;
 static volatile bool     s_watering_log_active  = false;
@@ -11755,7 +11759,7 @@ static int water_log_vprintf(const char *fmt, va_list args)
     // Pass to previous handler for console output (uses original args).
     int n = s_prev_vprintf ? s_prev_vprintf(fmt, args) : 0;
 
-    if (!s_watering_log_active || len <= 0) return n;
+    if (!s_watering_log_active || !s_watering_log_buf || len <= 0) return n;
     if (len > (int)sizeof(line) - 1) len = sizeof(line) - 1;
 
     // Append to ring buffer
@@ -11797,7 +11801,7 @@ static void watering_log_capture_stop(void)
     // backyard skipped arcs) were lost because the unit slept before anyone
     // could pull the RAM copy. One ~24 KB LittleFS write at run closeout,
     // in the same settle window as the run's .wbin -- no mid-run file I/O.
-    FILE *f = fopen(WATER_LAST_LOG_PATH, "w");
+    FILE *f = s_watering_log_buf ? fopen(WATER_LAST_LOG_PATH, "w") : NULL;
     if (f) {
         if (s_watering_log_wrapped) {
             uint16_t pos = s_watering_log_pos;
@@ -19679,6 +19683,11 @@ static esp_err_t zone_last_log_handler(httpd_req_t *req)
     httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
     HTTP_CONN_CLOSE(req);
 
+    if (!s_watering_log_buf) {               // b554: allocation failed at boot
+        httpd_resp_sendstr_chunk(req, "(run log buffer unavailable)\n");
+        httpd_resp_sendstr_chunk(req, NULL);
+        return ESP_OK;
+    }
     if (s_watering_log_wrapped) {
         // Buffer wrapped: send tail (older portion) first, then head.
         // Position 'write_pos' is where the next byte would go, so
@@ -20079,6 +20088,11 @@ void irrigoto_init(void)
 {
     uart_setup();
     gpio_setup();
+    // b554: run-log ring moved off the static image (see its declaration).
+    s_watering_log_buf = (char *)malloc(WATER_LOG_BUFFER_SIZE);
+    if (!s_watering_log_buf)
+        ESP_LOGW(TAG, "run log: could not allocate %u bytes -- /zone/last_log disabled",
+                 (unsigned)WATER_LOG_BUFFER_SIZE);
     // b537: identify the board (SX1502 = v4) before anything drives motors,
     // so v4-specific pin handling (GPIO13) is in place for the boot valve check.
     led_expander_detect();
